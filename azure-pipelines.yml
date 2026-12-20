@@ -1,20 +1,12 @@
-# Python package
-# Create and test a Python package on multiple Python versions.
-# Add steps that analyze code, save the dist with the build record, publish to a PyPI-compatible index, and more:
-# https://docs.microsoft.com/azure/devops/pipelines/languages/python
-
 trigger:
 - main
+- Dev/dev
 
 pool:
   vmImage: ubuntu-latest
 
 strategy:
   matrix:
-    Python38:
-      python.version: '3.8'
-    Python39:
-      python.version: '3.9'
     Python310:
       python.version: '3.10'
     Python311:
@@ -28,10 +20,35 @@ steps:
 
 - script: |
     python -m pip install --upgrade pip
-    pip install -r requirements.txt
+    python -m pip install -r requirements.txt
   displayName: 'Install dependencies'
 
 - script: |
-    pip install pytest pytest-azurepipelines
-    pytest
-  displayName: 'pytest'
+    python -m compileall -q app.py
+  displayName: 'Validate Python syntax'
+
+- script: |
+    set -euo pipefail
+    python -m streamlit run app.py --server.headless true --server.address 127.0.0.1 --server.port 8501 > /tmp/streamlit.log 2>&1 &
+    streamlit_pid=$!
+    cleanup() {
+      kill "$streamlit_pid" 2>/dev/null || true
+      wait "$streamlit_pid" 2>/dev/null || true
+    }
+    trap cleanup EXIT
+
+    for attempt in {1..30}; do
+      if curl --fail --silent http://127.0.0.1:8501/_stcore/health; then
+        exit 0
+      fi
+      if ! kill -0 "$streamlit_pid" 2>/dev/null; then
+        cat /tmp/streamlit.log
+        exit 1
+      fi
+      sleep 1
+    done
+
+    cat /tmp/streamlit.log
+    echo "Streamlit did not become healthy within 30 seconds."
+    exit 1
+  displayName: 'Smoke test app startup'
